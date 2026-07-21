@@ -1366,24 +1366,47 @@ async fn thread_resume_redacts_payloads_for_chatgpt_remote_clients() -> Result<(
     let result = result.as_ref().expect("normal MCP result");
     assert_eq!(
         result.content,
-        vec![json!({
-            "type": "text",
-            "text": "secret result",
-        })]
+        vec![
+            json!({
+                "type": "text",
+                "text": "secret result",
+            }),
+            json!({
+                "type": "text",
+                "text": "[inline tool image omitted from historical response]",
+            }),
+        ]
     );
     assert_eq!(
         result.structured_content,
-        Some(json!({"secret":"structured"}))
+        Some(json!({
+            "secret": "structured",
+            "preview": {
+                "type": "text",
+                "text": "[inline tool image omitted from historical response]",
+            },
+        }))
     );
-    assert_eq!(result.meta, Some(json!({"secret":"meta"})));
+    assert_eq!(
+        result.meta,
+        Some(json!({
+            "secret": "meta",
+            "recording": {
+                "type": "text",
+                "text": "[inline tool audio omitted from historical response]",
+            },
+        }))
+    );
     assert!(
         normal_turn.items.iter().any(|item| matches!(
             item,
             ThreadItem::ImageGeneration(item)
-                if item.result == "base64-image-result"
+                if item.result.is_empty()
                     && item.revised_prompt.as_deref() == Some("secret revised prompt")
+                    && item.saved_path.as_ref().map(codex_config::AbsolutePathBuf::as_path)
+                        == Some(Path::new("/tmp/ig-1.png"))
         )),
-        "normal resume should keep image generation items"
+        "normal resume should keep image generation metadata without inline bytes"
     );
 
     Ok(())
@@ -1472,13 +1495,26 @@ fn append_resume_redaction_history(
             plugin_id: None,
             duration: Duration::from_millis(8),
             result: Ok(CallToolResult {
-                content: vec![json!({
-                    "type": "text",
-                    "text": "secret result",
-                })],
-                structured_content: Some(json!({"secret":"structured"})),
+                content: vec![
+                    json!({
+                        "type": "text",
+                        "text": "secret result",
+                    }),
+                    json!({
+                        "type": "image",
+                        "data": "AAAA",
+                        "mimeType": "image/png",
+                    }),
+                ],
+                structured_content: Some(json!({
+                    "secret": "structured",
+                    "preview": "data:image/png;base64,BBBB",
+                })),
                 is_error: Some(false),
-                meta: Some(json!({"secret":"meta"})),
+                meta: Some(json!({
+                    "secret": "meta",
+                    "recording": "data:audio/wav;base64,CCCC",
+                })),
             }),
         }),
         EventMsg::ImageGenerationEnd(ImageGenerationEndEvent {

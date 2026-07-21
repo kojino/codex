@@ -619,6 +619,10 @@ pub(super) async fn handle_pending_thread_resume_request(
     } else {
         None
     };
+    sanitize_history_turns(&mut thread.turns);
+    if let Some(initial_turns_page) = initial_turns_page.as_mut() {
+        sanitize_history_turns(&mut initial_turns_page.data);
+    }
     if pending.redact_resume_payloads {
         redact_thread_resume_payloads(&mut thread.turns);
         if let Some(initial_turns_page) = initial_turns_page.as_mut() {
