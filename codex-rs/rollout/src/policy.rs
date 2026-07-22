@@ -5,6 +5,8 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ThreadHistoryMode;
 
+use crate::persistence_media::sanitize_rollout_item_for_persistence;
+
 /// Whether a rollout `item` should be persisted in rollout files.
 pub fn is_persisted_rollout_item(item: &RolloutItem, history_mode: ThreadHistoryMode) -> bool {
     match item {
@@ -28,7 +30,9 @@ pub fn persisted_rollout_items(
     let mut persisted = Vec::new();
     for item in items {
         if is_persisted_rollout_item(item, history_mode) {
-            persisted.push(item.clone());
+            let mut item = item.clone();
+            sanitize_rollout_item_for_persistence(&mut item);
+            persisted.push(item);
         }
     }
     persisted

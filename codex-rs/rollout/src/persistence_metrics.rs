@@ -10,6 +10,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::RolloutItem;
 use codex_protocol::protocol::ThreadHistoryMode;
 
+use crate::persistence_media::sanitize_rollout_item_for_persistence;
 use crate::policy::is_persisted_rollout_item;
 
 const ITEM_BYTES_METRIC: &str = "codex.rollout.persistence.item_bytes";
@@ -114,8 +115,10 @@ pub fn measure_and_filter_rollout_items(
         let payload_bytes = serialized_len(item).ok();
         add_to_totals(&mut measurement.pre_filter, payload_bytes);
         if kept {
-            add_to_totals(&mut measurement.post_filter, payload_bytes);
-            persisted.push(item.clone());
+            let mut item = item.clone();
+            sanitize_rollout_item_for_persistence(&mut item);
+            add_to_totals(&mut measurement.post_filter, serialized_len(&item).ok());
+            persisted.push(item);
         }
         measurement.items.push(RolloutItemMeasurement {
             decision,

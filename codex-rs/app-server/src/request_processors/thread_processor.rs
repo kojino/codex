@@ -732,27 +732,29 @@ impl ThreadRequestProcessor {
         &self,
         params: ThreadReadParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_read_response_inner(params)
-            .await
-            .map(|response| Some(response.into()))
+        let mut response = self.thread_read_response_inner(params).await?;
+        sanitize_history_turns(&mut response.thread.turns);
+        Ok(Some(response.into()))
     }
 
     pub(crate) async fn thread_turns_list(
         &self,
         params: ThreadTurnsListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_turns_list_response_inner(params)
-            .await
-            .map(|response| Some(response.into()))
+        let mut response = self.thread_turns_list_response_inner(params).await?;
+        sanitize_history_turns(&mut response.data);
+        Ok(Some(response.into()))
     }
 
     pub(crate) async fn thread_items_list(
         &self,
         params: ThreadItemsListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_items_list_response_inner(params)
-            .await
-            .map(|response| Some(response.into()))
+        let mut response = self.thread_items_list_response_inner(params).await?;
+        for entry in &mut response.data {
+            sanitize_history_item(&mut entry.item);
+        }
+        Ok(Some(response.into()))
     }
 
     pub(crate) async fn thread_shell_command(
@@ -3342,6 +3344,10 @@ impl ThreadRequestProcessor {
                 } else {
                     None
                 };
+                sanitize_history_turns(&mut thread.turns);
+                if let Some(initial_turns_page) = initial_turns_page.as_mut() {
+                    sanitize_history_turns(&mut initial_turns_page.data);
+                }
                 if redact_resume_payloads {
                     redact_thread_resume_payloads(&mut thread.turns);
                     if let Some(initial_turns_page) = initial_turns_page.as_mut() {

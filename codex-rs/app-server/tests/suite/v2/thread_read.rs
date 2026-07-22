@@ -57,11 +57,14 @@ use codex_protocol::items::AgentMessageContent;
 use codex_protocol::items::AgentMessageItem;
 use codex_protocol::items::TurnItem as CoreTurnItem;
 use codex_protocol::items::UserMessageItem;
+use codex_protocol::mcp::CallToolResult;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::protocol::AgentMessageEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ItemCompletedEvent;
+use codex_protocol::protocol::McpInvocation;
+use codex_protocol::protocol::McpToolCallEndEvent;
 use codex_protocol::protocol::RolloutItem;
 use codex_protocol::protocol::SessionSource as ProtocolSessionSource;
 use codex_protocol::protocol::ThreadMemoryMode;
@@ -86,6 +89,7 @@ use serde_json::json;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -490,6 +494,99 @@ async fn thread_turns_list_supports_requested_items_view() -> Result<()> {
     assert_eq!(not_loaded.started_at, full.started_at);
     assert_eq!(not_loaded.completed_at, full.completed_at);
     assert_eq!(not_loaded.duration_ms, full.duration_ms);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_turns_list_omits_inline_tool_media_from_full_history() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let codex_home = TempDir::new()?;
+    create_config_toml(codex_home.path(), &server.uri())?;
+
+    let filename_ts = "2025-01-05T12-00-00";
+    let conversation_id = create_fake_rollout_with_text_elements(
+        codex_home.path(),
+        filename_ts,
+        "2025-01-05T12:00:00Z",
+        "first",
+        vec![],
+        Some("mock_provider"),
+        /*git_info*/ None,
+    )?;
+    let rollout_path = rollout_path(codex_home.path(), filename_ts, &conversation_id);
+    append_event(
+        rollout_path.as_path(),
+        "2025-01-05T12:01:00Z",
+        EventMsg::McpToolCallEnd(McpToolCallEndEvent {
+            call_id: "mcp-1".to_string(),
+            invocation: McpInvocation {
+                server: "computer".to_string(),
+                tool: "click".to_string(),
+                arguments: Some(json!({"x": 1, "y": 2})),
+            },
+            connector_id: None,
+            mcp_app_resource_uri: None,
+            link_id: None,
+            app_name: None,
+            action_name: None,
+            plugin_id: None,
+            duration: Duration::from_millis(1),
+            result: Ok(CallToolResult {
+                content: vec![
+                    json!({"type": "text", "text": "state kept"}),
+                    json!({
+                        "type": "image",
+                        "data": "INLINE_IMAGE_SHOULD_NOT_ESCAPE",
+                        "mimeType": "image/png",
+                    }),
+                ],
+                structured_content: None,
+                is_error: Some(false),
+                meta: None,
+            }),
+        }),
+    )?;
+
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .without_auto_env()
+        .build()
+        .await?;
+    timeout(DEFAULT_READ_TIMEOUT, mcp.initialize()).await??;
+
+    let response = read_turns_page(
+        &mut mcp,
+        codex_protocol::ThreadId::from_string(&conversation_id)?,
+        None,
+        Some(5),
+        SortDirection::Desc,
+        Some(TurnItemsView::Full),
+    )
+    .await?;
+    let mcp_item = response
+        .data
+        .iter()
+        .flat_map(|turn| &turn.items)
+        .find(|item| matches!(item, ThreadItem::McpToolCall { .. }))
+        .expect("full history should contain the MCP tool call");
+    let ThreadItem::McpToolCall { result, .. } = mcp_item else {
+        unreachable!("matched MCP tool call");
+    };
+    assert_eq!(
+        result.as_ref().expect("expected MCP result").content,
+        vec![
+            json!({"type": "text", "text": "state kept"}),
+            json!({
+                "type": "text",
+                "text": "[inline tool image omitted from historical response]",
+            }),
+        ]
+    );
+    assert!(
+        !serde_json::to_string(&response)?.contains("INLINE_IMAGE_SHOULD_NOT_ESCAPE"),
+        "inline image data must not be serialized into a historical response"
+    );
 
     Ok(())
 }
@@ -2070,6 +2167,20 @@ fn append_agent_message(path: &Path, timestamp: &str, text: &str) -> anyhow::Res
                 phase: None,
                 memory_citation: None,
             }))?,
+        })
+    )?;
+    Ok(())
+}
+
+fn append_event(path: &Path, timestamp: &str, event: EventMsg) -> anyhow::Result<()> {
+    let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+    writeln!(
+        file,
+        "{}",
+        json!({
+            "timestamp": timestamp,
+            "type": "event_msg",
+            "payload": serde_json::to_value(event)?,
         })
     )?;
     Ok(())
